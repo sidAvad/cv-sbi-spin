@@ -453,6 +453,13 @@ def main():
                              "each epoch for a validation npe_real reading -- one extra no_grad "
                              "batch/epoch, negligible cost vs the ~n_sims/batch_size training "
                              "batches already run. Set 0 to disable.")
+    parser.add_argument("--ckpt-every",   type=int, default=0, metavar="N",
+                        help="Unconditionally snapshot every N joint epochs to "
+                             "checkpoints/<ts>_ep<N>/. The --calib-threshold snapshots "
+                             "are conditional on calib_score clearing the threshold, so "
+                             "a long run can go hundreds of epochs with nothing saved "
+                             "(exp-v3d went quiet after ep190 of 400); this guarantees a "
+                             "usable mid-run checkpoint. 0 = off.")
     parser.add_argument("--calib-every",  type=int, default=10,
                         help="Compute real-patient Rap/Ras 90%% credible-interval coverage every N "
                              "joint epochs and checkpoint on it (harmonic mean of closeness-to-"
@@ -1000,6 +1007,11 @@ def main():
                 thresh_ckpt_dir = run_dir / "checkpoints" / f"{ts}_calib_ep{abs_epoch}"
                 save_checkpoint(thresh_ckpt_dir, E_sim, flow_sim, E_real, flow_real, G_sr, G_rs, D_R, D_S)
                 log(f"  calib_score={calib_score:.4f} > {args.calib_threshold} -> saved {thresh_ckpt_dir}")
+
+        if args.ckpt_every and phase == "joint" and abs_epoch % args.ckpt_every == 0:
+            d = run_dir / "checkpoints" / f"{ts}_ep{abs_epoch}"
+            save_checkpoint(d, E_sim, flow_sim, E_real, flow_real, G_sr, G_rs, D_R, D_S)
+            log(f"  snapshot -> {d.name}")
 
         # ── Live steganography probe (RidgeCV on G_sr's residual -> theta) ──────
         # Same cadence as the calibration check above, on the same held-out val_ds
