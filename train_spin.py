@@ -384,7 +384,26 @@ def main():
         flow    = torch.load(resume_dir / "flow_net.pt", map_location=device, weights_only=False)
         G_sr.load_state_dict(torch.load(resume_dir / "G_sr.pt", map_location=device, weights_only=True))
         G_rs.load_state_dict(torch.load(resume_dir / "G_rs.pt", map_location=device, weights_only=True))
+        # Critics and optimizer state are restored when present. Checkpoints written
+        # before they were saved have neither, so this warns loudly rather than failing:
+        # a resume without them still runs, it just restarts the adversarial game.
+        _missing = []
+        for _m, _f in ((D_R, "D_R.pt"), (D_S, "D_S.pt")):
+            if (resume_dir / _f).exists():
+                _m.load_state_dict(torch.load(resume_dir / _f, map_location=device,
+                                              weights_only=True))
+            else:
+                _missing.append(_f)
+        resume_opt = (torch.load(resume_dir / "opt_state.pt", map_location=device,
+                                 weights_only=False)
+                      if (resume_dir / "opt_state.pt").exists() else None)
+        if resume_opt is None:
+            _missing.append("opt_state.pt")
         log(f"Resumed from checkpoints in {resume_dir}")
+        if _missing:
+            log(f"  WARNING: {', '.join(_missing)} absent -- those pieces restart from "
+                f"scratch. Trained generators against fresh critics is the exp-v2b "
+                f"divergence mode; watch w1_R/w1_S for the first few epochs.")
 
     log(f"Encoder params:    {sum(p.numel() for p in encoder.parameters()):,}")
     log(f"G_sr/G_rs params:  {sum(p.numel() for p in G_sr.parameters()):,} each")
@@ -406,6 +425,13 @@ def main():
         list(encoder.parameters()) + list(flow.parameters()),
         lr=args.lr_npe,
     )
+    # Applied here rather than at load time: the optimizers do not exist until now, and
+    # their state has to be attached to these exact parameter objects.
+    if args.resume and resume_opt is not None:
+        opt_G.load_state_dict(resume_opt["opt_G"])
+        opt_critic.load_state_dict(resume_opt["opt_critic"])
+        opt_NPE.load_state_dict(resume_opt["opt_NPE"])
+        log("  optimizer state restored (opt_G, opt_critic, opt_NPE)")
 
     # ── CSV logger ────────────────────────────────────────────────────────────
     if args.resume:
@@ -420,13 +446,24 @@ def main():
                      "loss_G,w1_R,w1_S,gp_R,gp_S,loss_critic,delta_waves,delta_scal,lam_info,lam_adv\n")
 
     def save_ckpt(sub):
-        """Write the four modules under checkpoints/<sub>/ and return the directory."""
+        """Write every piece needed to resume, under checkpoints/<sub>/.
+
+        The critics and the three optimizers are saved as well as the four generator-side
+        modules. Without them a --resume brings trained generators back against FRESHLY
+        INITIALISED critics with no Adam moments, which is the imbalance that drove
+        exp-v2b_spin to w1_R ~ 1e16 at epoch 362.
+        """
         d = run_dir / "checkpoints" / sub
         d.mkdir(parents=True, exist_ok=True)
         torch.save(encoder.state_dict(), d / "encoder.pt")
         torch.save(flow,                 d / "flow_net.pt")
         torch.save(G_sr.state_dict(),    d / "G_sr.pt")
         torch.save(G_rs.state_dict(),    d / "G_rs.pt")
+        torch.save(D_R.state_dict(),     d / "D_R.pt")
+        torch.save(D_S.state_dict(),     d / "D_S.pt")
+        torch.save({"opt_G": opt_G.state_dict(),
+                    "opt_critic": opt_critic.state_dict(),
+                    "opt_NPE": opt_NPE.state_dict()}, d / "opt_state.pt")
         return d
 
     # ── Training loop ─────────────────────────────────────────────────────────
