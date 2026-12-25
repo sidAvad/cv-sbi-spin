@@ -297,6 +297,12 @@ def main():
                         help="Load existing checkpoints from run_dir and continue training")
     parser.add_argument("--start-epoch",  type=int, default=1,
                         help="Epoch offset for display and lambda schedule (set to prev max_epochs+1 when resuming)")
+    parser.add_argument("--ckpt-every",   type=int, default=0, metavar="N",
+                        help="also snapshot every N epochs into checkpoints/<ts>_ep<NNNN>/. "
+                             "0 = final weights only, the historical behaviour. This line "
+                             "has no best-model criterion -- there is no held-out "
+                             "validation set here -- so a periodic snapshot is the only "
+                             "way to recover an earlier epoch after the fact.")
     parser.add_argument("--outputs-root", default="/home/sa4604/outputs/cv-sbi-spin",
                         help="Absolute root for run_dir — was a CWD-relative 'outputs/' path, which broke once "
                              "the code moved to ~/projects/ separately from ~/outputs/ (see CLAUDE.md)")
@@ -412,6 +418,16 @@ def main():
         csv_fh   = open(csv_path, "w")
         csv_fh.write("epoch,phase,npe_sim,npe_srs,gap,L_adv,L_cyc,L_id,L_info_G,"
                      "loss_G,w1_R,w1_S,gp_R,gp_S,loss_critic,delta_waves,delta_scal,lam_info,lam_adv\n")
+
+    def save_ckpt(sub):
+        """Write the four modules under checkpoints/<sub>/ and return the directory."""
+        d = run_dir / "checkpoints" / sub
+        d.mkdir(parents=True, exist_ok=True)
+        torch.save(encoder.state_dict(), d / "encoder.pt")
+        torch.save(flow,                 d / "flow_net.pt")
+        torch.save(G_sr.state_dict(),    d / "G_sr.pt")
+        torch.save(G_rs.state_dict(),    d / "G_rs.pt")
+        return d
 
     # ── Training loop ─────────────────────────────────────────────────────────
     end_epoch = args.start_epoch + args.max_epochs - 1
@@ -557,13 +573,11 @@ def main():
                      f"{dw_e:.6f},{ds_e:.6f},{lam_info:.4f},{lam_adv:.4f}\n")
         csv_fh.flush()
 
+        if args.ckpt_every and abs_epoch % args.ckpt_every == 0:
+            log(f"  snapshot -> {save_ckpt(f'{ts}_ep{abs_epoch:04d}').name}")
+
     # ── Save checkpoints ──────────────────────────────────────────────────────
-    ckpt_dir = run_dir / "checkpoints" / ts
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
-    torch.save(encoder.state_dict(), ckpt_dir / "encoder.pt")
-    torch.save(flow,                  ckpt_dir / "flow_net.pt")
-    torch.save(G_sr.state_dict(),     ckpt_dir / "G_sr.pt")
-    torch.save(G_rs.state_dict(),     ckpt_dir / "G_rs.pt")
+    ckpt_dir = save_ckpt(ts)
     log(f"Saved checkpoints to {ckpt_dir}")
 
     # ── run_info (overwrite with full info on completion) ─────────────────────
