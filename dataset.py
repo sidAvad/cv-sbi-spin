@@ -9,6 +9,7 @@ Both datasets preload all data into RAM at init.
 
 import json
 import os
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -100,6 +101,53 @@ class ReducedCVDataset(Dataset):
 
     def __getitem__(self, idx):
         return self.theta[idx], self.x[idx]
+
+
+
+class PreloadedCVDataset(Dataset):
+    """ReducedCVDataset's tensors, read from a prebuilt cache instead of the HDF5 files.
+
+    Same interface and same values -- verified against ReducedCVDataset on this manifest:
+    theta is bit-identical and x agrees to 2.4e-7, which is float32 rounding from the
+    +1e-8 this file adds to wave_std.
+
+    Why it exists: ReducedCVDataset opens and seeks per item at ~200 sims/s, so a 3M set
+    costs hours of wall clock in EVERY run that reads it, and it holds one open h5py
+    handle per batch file -- 2985 of them for the 3M set, which overruns the default 1024
+    file-descriptor limit outright.
+    """
+
+    def __init__(self, theta, x):
+        self.theta, self.x = theta, x
+
+    def __len__(self):
+        return len(self.theta)
+
+    def __getitem__(self, idx):
+        return self.theta[idx], self.x[idx]
+
+
+def load_tensor_cache(path, manifest, stats_path, n_sims, log=print):
+    """Cache rows are in manifest order, so they slice exactly as manifest["index"] does.
+
+    Refuses a cache built against a different manifest length or a different
+    norm_stats.json: x is z-scored at extraction time, so a stats mismatch would silently
+    train on differently normalised inputs.
+    """
+    import torch
+    d = torch.load(path, weights_only=False, map_location="cpu")
+    if d["n_sims"] != len(manifest["index"]):
+        raise SystemExit(f"cache has {d['n_sims']} sims, manifest has "
+                         f"{len(manifest['index'])} -- point --sim-data-root at the "
+                         f"manifest the cache was built from, or rebuild the cache")
+    if Path(d["stats_path"]).resolve() != Path(stats_path).resolve():
+        raise SystemExit(f"cache was z-scored with {d['stats_path']} but this run uses "
+                         f"{stats_path} -- rebuild the cache or pass the matching stats")
+    theta = d["theta"][:n_sims].float()
+    x = d["x"][:n_sims].float()
+    log(f"  preload cache {path}: {d['n_sims']} sims available, using {len(theta)}; "
+        f"theta {tuple(theta.shape)} x {tuple(x.shape)}")
+    return PreloadedCVDataset(theta, x)
 
 
 class RealBeatsDataset(Dataset):

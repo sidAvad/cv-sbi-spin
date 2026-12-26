@@ -51,6 +51,7 @@ from dataset import (
     ReducedCVDataset, RealBeatsDataset,
     load_stats, load_manifest,
     PARAM_KEYS_INFER, N_REDUCED_CHANNELS, T,
+    load_tensor_cache,
 )
 
 _WAVE_DIM = N_REDUCED_CHANNELS * T  # 804
@@ -297,6 +298,15 @@ def main():
                         help="Load existing checkpoints from run_dir and continue training")
     parser.add_argument("--start-epoch",  type=int, default=1,
                         help="Epoch offset for display and lambda schedule (set to prev max_epochs+1 when resuming)")
+    parser.add_argument("--preload-cache", default=None, metavar="PT",
+                        help="tensors_*.pt built by the gibbs make_tensor_cache, holding "
+                             "(theta, x) for the WHOLE manifest in manifest order. Skips "
+                             "the per-item HDF5 walk, which runs at ~200 sims/s and keeps "
+                             "one open file handle per batch file. Required in practice "
+                             "for the 3M set: 2985 handles overruns the default 1024-fd "
+                             "limit. --sim-data-root must point at the manifest the cache "
+                             "was built from; the loader refuses a length or stats "
+                             "mismatch.")
     parser.add_argument("--ckpt-every",   type=int, default=0, metavar="N",
                         help="also snapshot every N epochs into checkpoints/<ts>_ep<NNNN>/. "
                              "0 = final weights only, the historical behaviour. This line "
@@ -348,8 +358,12 @@ def main():
     manifest = load_manifest(sim_root / "manifest_train.json")
 
     log(f"Loading {args.n_sims} sim observations...")
-    sim_ds = ReducedCVDataset(str(sim_root / "train"), manifest["index"][:args.n_sims], stats,
-                              log=log)
+    if args.preload_cache:
+        sim_ds = load_tensor_cache(args.preload_cache, manifest, args.stats_path,
+                                   args.n_sims, log=log)
+    else:
+        sim_ds = ReducedCVDataset(str(sim_root / "train"), manifest["index"][:args.n_sims],
+                                  stats, log=log)
     sim_dl = DataLoader(sim_ds, batch_size=args.batch_size, shuffle=True,
                         num_workers=0, pin_memory=True, drop_last=True)
 
